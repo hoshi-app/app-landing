@@ -31,9 +31,9 @@ function changelogData() {
       if (moduleId !== resolvedId) return null;
       const { entries, files } = await loadChangelog();
       for (const file of files) this.addWatchFile(file);
-      /* blocks нужны только сборке (export.json) — в браузер их не отправляем:
+      /* md нужен только сборке (splash.json) — в браузер его не отправляем:
          страница рисует уже готовый html. */
-      return `export default ${JSON.stringify(entries.map(({ blocks, ...entry }) => entry))};`;
+      return `export default ${JSON.stringify(entries.map(({ md, ...entry }) => entry))};`;
     },
     handleHotUpdate(ctx) {
       if (!/[\\/]site[\\/]src[\\/]data[\\/]changelog[\\/][^\\/]+\.md$/.test(ctx.file)) return;

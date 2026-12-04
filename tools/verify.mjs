@@ -17,7 +17,6 @@ import {
   loadChangelog,
   CHANGELOG_DIR,
   LIST_PAGE,
-  MD_DIR,
   changelogForPath,
 } from './changelog.mjs';
 import { imageSize, webpSize } from './image-size.mjs';
@@ -26,6 +25,8 @@ import { NOT_FOUND } from '../site/src/data/notFound.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
 const ASSETS = path.join(DIST, 'assets');
+/* Тот же домен, что у сборки: иначе абсолютные URL в md не совпадут с splash.json. */
+const SITE = (process.env.SITE_URL ?? 'https://hoshi.tv').replace(/\/+$/, '');
 
 const BUDGET = {
   html: 24 * 1024, // gzip; статика предрендера
@@ -45,7 +46,7 @@ const gzip = (body) => zlib.gzipSync(body, { level: 9 }).length;
    их копию в бандле. Битый .md роняет verify с понятным сообщением. */
 let changelog;
 try {
-  changelog = await loadChangelog();
+  changelog = await loadChangelog({ site: SITE });
 } catch (error) {
   console.error(`verify: ${error.message}`);
   process.exit(1);
@@ -268,53 +269,52 @@ check(
   CHANGELOG.every((entry) => entry.title && entry.summary && entry.tag),
   'у каждой записи есть заголовок, лид и тег',
 );
+const mdImages = (md) => [...String(md).matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((match) => match[1]);
+
 check(
-  CHANGELOG.every((entry) => (entry.blocks.length === 0) === (entry.html.trim() === '')),
-  'тело необязательно: html и блоки появляются вместе',
+  CHANGELOG.every((entry) => (entry.md.trim() === '') === (entry.html.trim() === '')),
+  'тело необязательно: html и md появляются вместе',
 );
 check(
-  CHANGELOG.every((entry) =>
-    entry.blocks.every((block) =>
-      block.type === 'img' ? block.width > 0 && block.height > 0 && Boolean(block.alt) : true,
-    ),
-  ),
-  'у картинок тела есть размеры и alt',
+  CHANGELOG.every((entry) => mdImages(entry.md).every((url) => /^https:\/\/[^\s]+$/.test(url))),
+  'картинки в md — абсолютные https',
 );
 check(
-  CHANGELOG.every(
-    (entry) =>
-      Array.isArray(entry.buttons) &&
-      entry.buttons.every(
-        (button) =>
-          Boolean(button.label) &&
-          ((typeof button.href === 'string' && /^https:\/\//.test(button.href)) ||
-            typeof button.app === 'string' && button.app.startsWith('/')),
-      ),
-  ),
-  'кнопки записей: https-ссылка или путь приложения',
-);
-check(
-  CHANGELOG.every(
-    (entry) => Array.isArray(entry.platforms) && entry.platforms.every((item) => item === 'ios' || item === 'android'),
-  ),
-  'platform — только ios/android',
+  CHANGELOG.every((entry) => !/<[a-z][^>]*>/i.test(entry.md)),
+  'в md нет HTML',
 );
 check(
   CHANGELOG.every(
     (entry) =>
-      entry.appVersion === null ||
-      /^(\d+\.\d+\.\d+|\d+\.\d+\.\d+\+|-\d+\.\d+\.\d+|\d+\.\d+\.\d+-\d+\.\d+\.\d+)$/.test(entry.appVersion),
+      !entry.button ||
+      (Boolean(entry.button.name) &&
+        /^(https:\/\/|app:\/)/.test(entry.button.url) &&
+        Object.keys(entry.button).sort().join(',') === 'name,url'),
   ),
-  'app-version — 1.2.9, 1.2.9+, -1.2.9 или 1.2.9-1.3.4',
+  'кнопка записи — одна, { name, url }',
 );
-check(CHANGELOG.every((entry) => typeof entry.close === 'boolean'), 'close — true или false');
+check(
+  CHANGELOG.every((entry) => entry.platform === null || entry.platform === 'ios' || entry.platform === 'android'),
+  'platform — ios, android или пусто',
+);
+check(
+  CHANGELOG.every(
+    (entry) =>
+      !('blocks' in entry) &&
+      !('buttons' in entry) &&
+      !('close' in entry) &&
+      !('note' in entry) &&
+      !('appVersion' in entry),
+  ),
+  'в записи нет blocks/buttons/close/note/appVersion',
+);
 check(
   CHANGELOG.every(
     (entry) =>
       !entry.img ||
       (Boolean(entry.img.src) && Boolean(entry.img.alt) && entry.img.width > 0 && entry.img.height > 0),
   ),
-  'у картинок записей есть src, alt и размеры',
+  'у картинок записей есть src, alt (для сайта) и размеры',
 );
 check(
   changelogForPath('/faq/changelog/', CHANGELOG)?.list === true &&
@@ -341,10 +341,15 @@ check(
   logSlugs.every((slug) => files.has(`${CHANGELOG_DIR}/${slug}.html`)),
   'у каждой записи свой HTML',
 );
-check(files.has(`${CHANGELOG_DIR}/feed.json`), 'есть фид /faq/changelog/feed.json');
+check(files.has(`${CHANGELOG_DIR}/splash.json`), 'есть фид /faq/changelog/splash.json');
+check(!files.has(`${CHANGELOG_DIR}/feed.json`), 'старого feed.json нет');
 check(
-  CHANGELOG.every((entry) => files.has(`${CHANGELOG_DIR}/${entry.slug}/export.md`)),
-  'у каждой записи есть <slug>/export.md',
+  CHANGELOG.every((entry) => !files.has(`${CHANGELOG_DIR}/${entry.slug}/export.md`)),
+  'старых export.md нет',
+);
+check(
+  CHANGELOG.every((entry) => !files.has(`${CHANGELOG_DIR}/${entry.slug}/export.json`)),
+  'старых export.json нет',
 );
 check(
   CHANGELOG.every((entry) => !entry.img || files.has(entry.img.src)),
@@ -368,12 +373,19 @@ check(
 const entryPages = await Promise.all(
   CHANGELOG.map((entry) => readDist(`${CHANGELOG_DIR}/${entry.slug}.html`)),
 );
-/** Какие кнопки записи видит сайт: app:/… открываются только в приложении. */
-const siteButtons = (entry) => entry.buttons.filter((button) => button.href);
+/** Какая кнопка записи видна на сайте: app:/… открывается только в приложении. */
+const siteButton = (entry) =>
+  entry.button && entry.button.url.startsWith('https://') ? entry.button : null;
+
+/** Картинки тела из готового HTML: src, размеры и alt. */
+const bodyImages = (html) =>
+  [...html.matchAll(/<img\s+src="\.\.\/\.\.\/([^"]+)"\s+width="(\d+)"\s+height="(\d+)"\s+alt="([^"]*)"/g)].map(
+    ([, src, width, height, alt]) => ({ src, width: Number(width), height: Number(height), alt }),
+  );
 
 const entryOk = (entry, page) => {
-  const buttons = siteButtons(entry);
-  const bodyImages = entry.blocks.filter((block) => block.type === 'img');
+  const button = siteButton(entry);
+  const images = bodyImages(entry.html);
   return (
     /id="root">\s*<\w/.test(page) &&
     (page.match(/<h1[\s>]/g) ?? []).length === 1 &&
@@ -389,19 +401,21 @@ const entryOk = (entry, page) => {
       ? page.includes('class="doc__section log__body"') && page.includes(entry.html.trim())
       : !page.includes('class="doc__section log__body"')) &&
     (!entry.img || page.includes(`src="../../${entry.img.src}"`)) &&
-    /* Кнопки: только https, первая заливкой, остальные контуром. */
-    (buttons.length === 0
-      ? !page.includes('class="log__ctas"')
-      : buttons.every((button) => page.includes(`href="${button.href}"`)) &&
-        (page.match(/class="button"/g) ?? []).length >= 1 &&
-        (page.match(/class="button button--ghost"/g) ?? []).length === buttons.length - 1) &&
-    /* Кнопки приложения и схема не должны попадать на страницу. */
+    /* Кнопка: одна, только https; app:/… на сайт не попадает. */
+    (button
+      ? page.includes(`href="${button.url}"`) &&
+        page.includes(button.name) &&
+        (page.match(/class="button"/g) ?? []).length === 1 &&
+        !page.includes('button--ghost')
+      : !page.includes('class="log__ctas"')) &&
     !page.includes('app:/') &&
+    !page.includes('class="log__note"') &&
     /* Картинки тела: от корня, с размерами, файл лежит в dist. */
-    bodyImages.every(
+    images.every(
       (image) =>
         page.includes(`src="../../${image.src}"`) &&
         page.includes(`width="${image.width}" height="${image.height}"`) &&
+        Boolean(image.alt) &&
         files.has(image.src),
     )
   );
@@ -415,21 +429,6 @@ check(
   'лид записи есть в её HTML',
 );
 
-const exportCopies = await Promise.all(
-  CHANGELOG.map(async (entry) => {
-    try {
-      const [source, exported] = await Promise.all([
-        fs.readFile(path.join(MD_DIR, entry.source), 'utf8'),
-        fs.readFile(path.join(DIST, CHANGELOG_DIR, entry.slug, 'export.md'), 'utf8'),
-      ]);
-      return source === exported;
-    } catch {
-      return false;
-    }
-  }),
-);
-check(exportCopies.every(Boolean), 'export.md — побайтная копия исходного .md');
-
 /* Размеры картинки читаются из файла на сборке — сверяем с тем, что попало
    в разметку: по ним страница держит место и не дёргается. */
 for (const entry of CHANGELOG) {
@@ -441,110 +440,120 @@ for (const entry of CHANGELOG) {
   );
 }
 
-let feed = null;
-try {
-  feed = JSON.parse(await readDist(`${CHANGELOG_DIR}/feed.json`));
-} catch {
-  feed = null;
+/* Картинки тела: размеры в HTML должны совпадать с файлами. */
+for (const image of CHANGELOG.flatMap((entry) => bodyImages(entry.html))) {
+  if (!files.has(image.src)) continue;
+  const actual = imageSize(await fs.readFile(path.join(DIST, image.src)), image.src);
+  check(
+    Boolean(actual) && actual.width === image.width && actual.height === image.height,
+    `картинка тела ${image.src} совпадает по размерам`,
+  );
 }
-check(Boolean(feed), 'фид ленты парсится как JSON');
 
-/** В фиде только маршрут: контент приложение берёт из <slug>/export.json. */
-const ROUTER_KEYS = ['slug', 'date', 'tag', 'title', 'summary', 'url', 'content'];
-const OPTIONAL_KEYS = new Set(['platforms', 'appVersion']);
-const feedKeysOk = (entry) => {
-  const keys = Object.keys(entry);
-  return ROUTER_KEYS.every((key) => key in entry) && keys.every((key) => ROUTER_KEYS.includes(key) || OPTIONAL_KEYS.has(key));
+let splash = null;
+try {
+  splash = JSON.parse(await readDist(`${CHANGELOG_DIR}/splash.json`));
+} catch {
+  splash = null;
+}
+check(Boolean(splash), 'splash.json парсится как JSON');
+
+const SPLASH_KEYS = ['id', 'date', 'tag', 'title', 'summary'];
+const SPLASH_OPTIONAL = new Set(['platform', 'img', 'button', 'md']);
+const splashKeysOk = (item) => {
+  const keys = Object.keys(item);
+  return (
+    SPLASH_KEYS.every((key) => key in item) &&
+    keys.every((key) => SPLASH_KEYS.includes(key) || SPLASH_OPTIONAL.has(key))
+  );
 };
+const expectedSplash = CHANGELOG.filter((entry) => entry.actual);
 
-const exportJson = await Promise.all(
-  CHANGELOG.map(async (entry) => {
-    try {
-      return JSON.parse(await readDist(`${CHANGELOG_DIR}/${entry.slug}/export.json`));
-    } catch {
-      return null;
-    }
-  }),
-);
-check(
-  exportJson.every((content) => content && content.v === 1),
-  'export.json есть у каждой записи и имеет v: 1',
-);
-check(
-  exportJson.every(
-    (content) =>
-      Array.isArray(content.blocks) &&
-      content.blocks.every((block) =>
-        block.type === 'img'
-          ? /^https:\/\/.+/.test(block.src) && block.width > 0 && block.height > 0 && Boolean(block.alt)
-          : true,
-      ),
-  ),
-  'картинки тела в export.json абсолютные, с размерами и alt',
-);
-check(
-  exportJson.every((content, index) => {
-    const entry = CHANGELOG[index];
-    return (
-      content.close === entry.close &&
-      Boolean(content.note === entry.note) &&
-      JSON.stringify(content.buttons) === JSON.stringify(entry.buttons) &&
-      content.blocks.length === entry.blocks.length &&
-      (content.img === null) === (entry.img === null)
-    );
-  }),
-  'export.json повторяет шапку, кнопки и блоки записи',
-);
-
-if (feed) {
-  check(/^[0-9a-f]{12}$/.test(String(feed.version)), 'version фида — 12 hex-символов');
-  check(/^https:\/\//.test(String(feed.site)), 'site фида — абсолютный https');
-  check(feed.listUrl === `${feed.site}/${CHANGELOG_DIR}/`, 'listUrl указывает на /faq/changelog/');
+if (splash) {
+  check(splash.schema === 1, 'splash.json: schema 1');
+  const items = Array.isArray(splash.items) ? splash.items : [];
   check(
-    Array.isArray(feed.entries) && feed.entries.length === CHANGELOG.length,
-    `в фиде ${feed.entries?.length ?? 0} записей (ожидалось ${CHANGELOG.length})`,
+    items.length === expectedSplash.length,
+    `splash.json: ${items.length} записей (ожидалось ${expectedSplash.length})`,
   );
   check(
-    (feed.entries ?? []).every(feedKeysOk),
-    'в фиде только маршрут: slug, date, tag, title, summary, url, content (+platforms/appVersion)',
+    items.map((item) => item.id).join(',') === expectedSplash.map((entry) => entry.slug).join(','),
+    'splash.json: только actual, новые сверху',
   );
   check(
-    (feed.entries ?? []).every(
-      (entry) =>
-        entry.url === `${feed.site}/${CHANGELOG_DIR}/${entry.slug}` &&
-        entry.content === `${feed.site}/${CHANGELOG_DIR}/${entry.slug}/export.json` &&
-        files.has(`${CHANGELOG_DIR}/${entry.slug}/export.json`),
+    items.every(splashKeysOk),
+    'splash.json: только id/date/tag/title/summary (+ platform/img/button/md)',
+  );
+  check(
+    items.every((item) => item.date && item.tag && item.title && item.summary),
+    'splash.json: обязательные поля заполнены',
+  );
+  check(
+    items.every((item) => item.platform === undefined || item.platform === 'ios' || item.platform === 'android'),
+    'splash.json: platform — ios/android или нет поля',
+  );
+  check(
+    items.every(
+      (item) =>
+        !item.img ||
+        (/^https:\/\//.test(item.img.url) &&
+          item.img.width > 0 &&
+          item.img.height > 0 &&
+          !('alt' in item.img)),
     ),
-    'url и content записей абсолютные и указывают на собранные файлы',
+    'splash.json: img — абсолютный URL с размерами, без alt',
   );
   check(
-    (feed.entries ?? []).every((entry) => entry.title && entry.summary && entry.tag && entry.date),
-    'у записей в фиде есть дата, тег, заголовок и лид',
+    items.every(
+      (item) =>
+        !item.button ||
+        (Boolean(item.button.name) &&
+          /^(https:\/\/|app:\/)/.test(item.button.url) &&
+          Object.keys(item.button).sort().join(',') === 'name,url'),
+    ),
+    'splash.json: button — { name, url }',
   );
   check(
-    (feed.entries ?? []).every((entry) => {
-      const source = CHANGELOG.find((item) => item.slug === entry.slug);
+    items.every((item) => !item.md || mdImages(item.md).every((url) => /^https:\/\/[^\s]+$/.test(url))),
+    'splash.json: картинки в md абсолютные',
+  );
+  check(items.every((item) => !item.md || !/<[a-z][^>]*>/i.test(item.md)), 'splash.json: в md нет HTML');
+  check(
+    items.every(
+      (item) =>
+        !('blocks' in item) &&
+        !('buttons' in item) &&
+        !('close' in item) &&
+        !('note' in item) &&
+        !('platforms' in item) &&
+        !('appVersion' in item) &&
+        !('content' in item) &&
+        !('url' in item),
+    ),
+    'splash.json: старых полей нет',
+  );
+  check(
+    items.every((item) => {
+      const entry = CHANGELOG.find((source) => source.slug === item.id);
       return (
-        JSON.stringify(entry.platforms ?? []) === JSON.stringify(source?.platforms ?? []) &&
-        (entry.appVersion ?? null) === (source?.appVersion ?? null)
+        entry &&
+        item.date === entry.date &&
+        item.tag === entry.tag &&
+        item.title === entry.title &&
+        item.summary === entry.summary &&
+        (item.platform ?? null) === entry.platform &&
+        JSON.stringify(item.button ?? null) === JSON.stringify(entry.button) &&
+        (item.md ?? '') === entry.md &&
+        (entry.img
+          ? item.img?.url.endsWith(`/${entry.img.src}`) &&
+            item.img.width === entry.img.width &&
+            item.img.height === entry.img.height
+          : !item.img)
       );
     }),
-    'platforms/appVersion в фиде совпадают с новостью',
+    'splash.json совпадает с записями',
   );
-  const expectedActual = CHANGELOG.filter((entry) => entry.actual)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.slug.localeCompare(b.slug))
-    .map((entry) => entry.slug);
-  check(
-    Array.isArray(feed.actual) &&
-      feed.actual.map((entry) => entry.slug).join(',') === expectedActual.join(','),
-    'actual — актуальные записи, от старых к новым',
-  );
-  check((feed.actual ?? []).every(feedKeysOk), 'в actual только поля-маршруты');
-  check(
-    (feed.entries ?? []).every((entry) => !('md' in entry) && !('body' in entry) && !('promo' in entry)),
-    'в фиде нет md/body/promo: контент — в export.json',
-  );
-  check(!/<[a-z][^>]*>/i.test(JSON.stringify(feed)), 'в фиде нет HTML');
+  check(!/<[a-z][^>]*>/i.test(JSON.stringify(splash)), 'splash.json: HTML нет');
 }
 check(html.includes('href="./faq/changelog/"'), 'футер лендинга ссылается на ленту');
 

@@ -36,27 +36,17 @@ function Body({ html }) {
 }
 
 /**
- * Кнопки действия: строк во front-matter столько же, сколько кнопок. На сайте
- * рисуются только https-кнопки; `app:/…` открывается внутри приложения и здесь
- * не показывается. Первая видимая — заливкой, остальные контуром: акцент один.
+ * Кнопка действия: одна на новость. На сайте рисуется только https-кнопка;
+ * `app:/…` открывается внутри приложения и здесь не показывается.
  */
-function Buttons({ buttons }) {
-  const links = (buttons ?? []).filter((button) => button.href);
-  if (!links.length) return null;
+function Button({ button }) {
+  if (!button || !button.url.startsWith('https://')) return null;
   return (
     <p className="log__ctas">
-      {links.map((button, index) => (
-        <a
-          key={`${button.href} ${index}`}
-          className={index === 0 ? 'button' : 'button button--ghost'}
-          href={button.href}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {button.label}
-          <Icon name="arrow" className="i" />
-        </a>
-      ))}
+      <a className="button" href={button.url} target="_blank" rel="noopener noreferrer">
+        {button.name}
+        <Icon name="arrow" className="i" />
+      </a>
     </p>
   );
 }
@@ -123,8 +113,7 @@ export default function Changelog({ page }) {
             <p className="doc__intro">{page.summary}</p>
 
             <Body html={page.html} />
-            <Buttons buttons={page.buttons} />
-            {page.note ? <p className="log__note">{page.note}</p> : null}
+            <Button button={page.button} />
           </article>
 
           <nav className="doc__foot" aria-label="Навигация">

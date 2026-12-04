@@ -16,11 +16,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { LEGAL_PAGES, DOCS_DIR } from '../site/src/data/legal.js';
-import { loadChangelog, CHANGELOG_DIR, LIST_PAGE, MD_DIR } from './changelog.mjs';
+import { loadChangelog, CHANGELOG_DIR, LIST_PAGE } from './changelog.mjs';
 import { NOT_FOUND } from '../site/src/data/notFound.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,8 +31,9 @@ const SSR_DIR = path.join(ROOT, '.ssr');
 const SITE = (process.env.SITE_URL ?? 'https://hoshi.tv').replace(/\/+$/, '');
 
 /* Новости — .md-файлы: читаем их до сборки, чтобы битый front-matter упал
-   раньше, чем Vite потратит время на бандл. */
-const { entries: CHANGELOG } = await loadChangelog();
+   раньше, чем Vite потратит время на бандл. site нужен для абсолютных URL
+   картинок в splash.json. */
+const { entries: CHANGELOG } = await loadChangelog({ site: SITE });
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
 const gzip = (body) => zlib.gzipSync(body, { level: 9 }).length;
@@ -133,87 +133,38 @@ if (process.env.PRERENDER === '0') {
       url: `/${CHANGELOG_DIR}/${entry.slug}`,
       file: `${entry.slug}.html`,
       head: { title: entry.title, description: entry.summary },
-      entry,
     })),
   ];
 
   for (const logPage of logPages) {
     const page = docHead(template, logPage.head);
     await fs.writeFile(path.join(logDir, logPage.file), fill(page, render(logPage.url)), 'utf8');
-
-    /* Две копии новости рядом со страницей:
-       export.md — тот же исходник байт в байт (для людей и дебага);
-       export.json — то же тело, но блоками и с абсолютными URL (это рисует
-       приложение; markdown оно не разбирает). Картинки в JSON — абсолютные:
-       приложению не нужно склеивать адреса самому. */
-    if (logPage.entry) {
-      const entry = logPage.entry;
-      const exportDir = path.join(logDir, entry.slug);
-      await fs.mkdir(exportDir, { recursive: true });
-      await fs.copyFile(path.join(MD_DIR, entry.source), path.join(exportDir, 'export.md'));
-
-      const content = {
-        v: 1,
-        title: entry.title,
-        summary: entry.summary,
-        img: entry.img ? { ...entry.img, src: `${SITE}/${entry.img.src}` } : null,
-        buttons: entry.buttons,
-        close: entry.close,
-        note: entry.note,
-        blocks: entry.blocks.map((block) =>
-          block.type === 'img' ? { ...block, src: `${SITE}/${block.src}` } : block,
-        ),
-      };
-      await fs.writeFile(
-        path.join(exportDir, 'export.json'),
-        `${JSON.stringify(content, null, 2)}\n`,
-        'utf8',
-      );
-    }
   }
 
-  /* feed.json — маршрутизатор, а не копия страницы. В записи только то, что
-     нужно списку новостей и чтобы найти саму новость: заголовок, лид, адрес
-     страницы и адрес export.json с готовым контентом.
-
-     `platforms`/`appVersion` — условия показа; ключи появляются только когда
-     новость ограничена, иначе фид остаётся минимальным.
-
-     entries — все новости, новые сверху (основной список).
-     actual  — только актуальные, от старых к новым: приложение берёт последнюю
-               запись как свежий сплэш, а порядок остаётся историей показа.
-
-     `version` — хэш содержимого: приложение кэширует его и показывает новость
-     один раз, а меняется он только при правке ленты (даты сборки в хэше нет,
-     поэтому повторная сборка даёт тот же файл). */
-  const routerItem = (entry) => ({
-    slug: entry.slug,
+  /* splash.json — единственный фид приложения. Одна запись самодостаточна:
+     маршрут, условия показа и контент (markdown) вместе, без второго запроса.
+     Только актуальные новости, новые сверху: приложение разворачивает очередь
+     само. `platform` нет — новость для обеих платформ. */
+  const splashItem = (entry) => ({
+    id: entry.slug,
     date: entry.date,
     tag: entry.tag,
+    ...(entry.platform ? { platform: entry.platform } : {}),
     title: entry.title,
     summary: entry.summary,
-    url: `${SITE}/${CHANGELOG_DIR}/${entry.slug}`,
-    content: `${SITE}/${CHANGELOG_DIR}/${entry.slug}/export.json`,
-    ...(entry.platforms.length ? { platforms: entry.platforms } : {}),
-    ...(entry.appVersion ? { appVersion: entry.appVersion } : {}),
+    ...(entry.img
+      ? { img: { url: `${SITE}/${entry.img.src}`, width: entry.img.width, height: entry.img.height } }
+      : {}),
+    ...(entry.button ? { button: entry.button } : {}),
+    ...(entry.md ? { md: entry.md } : {}),
   });
 
-  const actual = CHANGELOG.filter((entry) => entry.actual)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.slug.localeCompare(b.slug))
-    .map(routerItem);
-
-  const logBody = {
-    site: SITE,
-    listUrl: `${SITE}/${CHANGELOG_DIR}/`,
-    entries: CHANGELOG.map(routerItem),
-    actual,
+  const splash = {
+    schema: 1,
+    items: CHANGELOG.filter((entry) => entry.actual).map(splashItem),
   };
-  const feed = {
-    version: createHash('sha1').update(JSON.stringify(logBody)).digest('hex').slice(0, 12),
-    ...logBody,
-  };
-  const feedJson = `${JSON.stringify(feed, null, 2)}\n`;
-  await fs.writeFile(path.join(logDir, 'feed.json'), feedJson, 'utf8');
+  const splashJson = `${JSON.stringify(splash, null, 2)}\n`;
+  await fs.writeFile(path.join(logDir, 'splash.json'), splashJson, 'utf8');
 
   /* 404 отдаётся на любой несуществующий адрес (GitHub Pages берёт этот файл
      автоматически), поэтому её адрес заранее неизвестен: все пути в ней — от
@@ -236,7 +187,7 @@ if (process.env.PRERENDER === '0') {
   console.log(`build: predrender ${kb(markup.length)} разметки в dist/index.html`);
   console.log(`build: страниц документов ${LEGAL_PAGES.length}`);
   console.log(
-    `build: лента — ${CHANGELOG.length} записей, ${logPages.length} страниц, фид ${kb(Buffer.byteLength(feedJson))}, 404 ${kb(Buffer.byteLength(notFoundPage))}`,
+    `build: лента — ${CHANGELOG.length} записей, ${logPages.length} страниц, splash.json ${kb(Buffer.byteLength(splashJson))}, 404 ${kb(Buffer.byteLength(notFoundPage))}`,
   );
 }
 

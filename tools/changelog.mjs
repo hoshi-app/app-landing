@@ -5,13 +5,12 @@
  *   tools/changelog.mjs                 парсер и сборка данных из этих файлов
  *
  * Файл начинается с front-matter (плоский YAML: «ключ: значение»), дальше —
- * необязательный markdown. Из одного файла получаются страница на сайте, её
- * побайтная копия `<slug>/export.md` (для людей), структурированный
- * `<slug>/export.json` (его рисует приложение) и строка в feed.json.
+ * необязательный markdown. Из одного файла получаются страница на сайте
+ * (html) и запись для приложения в splash.json (markdown с абсолютными URL).
  *
- * Парсер markdown здесь один на всю систему: marked на сборке. Приложение
- * получает уже готовые блоки и разметку не разбирает — так сайт и сплэш не
- * могут разъехаться в форматировании.
+ * Парсер markdown здесь один на всю систему: marked на сборке. Сайт получает
+ * готовый HTML, приложение — исходный markdown и разбирает его тем же marked.
+ * Так сайт и сплэш не могут разойтись в поддерживаемом форматировании.
  *
  * Правила намеренно строгие: неизвестное поле, дубликат, кривая дата, ссылка
  * или неподдерживаемая разметка роняют сборку. Опечатка в новости не должна
@@ -38,6 +37,9 @@ export const MD_DIR = path.join(ROOT, 'site/src/data/changelog');
 /** Статика сайта: картинки новостей подключаются путём от её корня. */
 const PUBLIC_DIR = path.join(ROOT, 'site/public');
 
+/** Абсолютные URL в markdown: по умолчанию продовый домен. */
+const DEFAULT_SITE = 'https://hoshi.tv';
+
 /* Общие правила отдаём наружу: сборка и проверки импортируют их отсюда. */
 export { CHANGELOG_DIR, LIST_PAGE, changelogForPath, changelogHref, dateLabel };
 
@@ -51,14 +53,8 @@ const KEYS = new Set([
   'img-alt',
   'button',
   'platform',
-  'app-version',
-  'close',
-  'note',
   'actual',
 ]);
-
-/** Поля, которые можно писать несколько раз: каждое значение — ещё одна запись. */
-const REPEATABLE = new Set(['button']);
 
 const REQUIRED = ['title', 'date', 'tag', 'summary'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -67,7 +63,7 @@ const HTTPS_RE = /^https:\/\//;
 const IMAGE_PATH_RE = /^[a-z0-9][a-z0-9._/-]*$/i;
 const IMAGE_EXT_RE = /\.(svg|png|jpe?g|webp|gif)$/i;
 const APP_PREFIX = 'app:/';
-const MAX_BUTTON_LABEL = 48;
+const MAX_BUTTON_NAME = 48;
 
 /* Пути, которые приложение умеет открывать (см. linking в App.tsx). Список
    продублирован только для валидации: сама навигация в приложении идёт по
@@ -106,14 +102,8 @@ function parseFrontMatter(source, file) {
 
     const [, key, raw] = match;
     if (!KEYS.has(key)) fail(file, `неизвестное поле «${key}» — опечатка?`);
-    const value = raw.trim().replace(/^"(.*)"$/s, '$1');
-
-    if (REPEATABLE.has(key)) {
-      (data[key] ??= []).push(value);
-    } else {
-      if (key in data) fail(file, `поле «${key}» задано дважды`);
-      data[key] = value;
-    }
+    if (key in data) fail(file, `поле «${key}» задано дважды`);
+    data[key] = raw.trim().replace(/^"(.*)"$/s, '$1');
   }
 
   return { data, body };
@@ -145,7 +135,7 @@ async function readImage(src, file) {
   return { src, width: size.width, height: size.height };
 }
 
-/** Картинка-герой: путь и alt — только вместе. */
+/** Картинка-герой: путь и alt — только вместе (alt нужен сайту, в API не едет). */
 async function heroImage(data, file) {
   const src = data.img;
   const alt = data['img-alt'];
@@ -160,59 +150,27 @@ async function heroImage(data, file) {
 
 /* --------------------------------------------------------------- блоки */
 
-/** Инлайн-токены → раны: текст с флагами стиля и ссылкой. */
-function buildRuns(tokens, file) {
-  const runs = [];
-  const push = (run) => {
-    const last = runs[runs.length - 1];
-    if (
-      last &&
-      last.text &&
-      run.text &&
-      !!last.bold === !!run.bold &&
-      !!last.italic === !!run.italic &&
-      !!last.code === !!run.code &&
-      !!last.strike === !!run.strike &&
-      (last.href ?? null) === (run.href ?? null)
-    ) {
-      last.text += run.text;
-      return;
-    }
-    runs.push(run);
-  };
-
-  const add = (list, style) => {
-    for (const run of list) push({ ...run, ...style });
-  };
-
+/** Инлайн-токены: проверяем только то, что сайт и приложение умеют рисовать. */
+function checkInline(tokens, file) {
   for (const token of tokens) {
     switch (token.type) {
       case 'text':
-        if (token.tokens?.length) add(buildRuns(token.tokens, file), {});
-        else if (token.text) push({ text: token.text });
+        if (token.tokens?.length) checkInline(token.tokens, file);
         break;
       case 'escape':
-        push({ text: token.text });
+      case 'codespan':
         break;
       case 'strong':
-        add(buildRuns(token.tokens, file), { bold: true });
-        break;
       case 'em':
-        add(buildRuns(token.tokens, file), { italic: true });
-        break;
       case 'del':
-        add(buildRuns(token.tokens, file), { strike: true });
+        checkInline(token.tokens, file);
         break;
-      case 'codespan':
-        push({ text: token.text, code: true });
-        break;
-      case 'link': {
+      case 'link':
         if (!HTTPS_RE.test(String(token.href))) {
           fail(file, `ссылка «${token.raw}» — только https://`);
         }
-        add(buildRuns(token.tokens, file), { href: token.href });
+        checkInline(token.tokens, file);
         break;
-      }
       case 'br':
         fail(file, 'перенос строки внутри абзаца — разделите текст на два абзаца');
         break;
@@ -226,7 +184,6 @@ function buildRuns(tokens, file) {
         fail(file, `«${token.type}» во вложенной разметке — не поддерживается`);
     }
   }
-  return runs;
 }
 
 /** Параграф, состоящий только из картинки: аттрибуты и alt. */
@@ -237,35 +194,35 @@ function onlyImage(token) {
 
 const BLOCK_HINT = 'поддерживаются абзацы, ##/###, списки, цитата, --- и картинки';
 
-/** Блоки тела: та же структура, что видит приложение. */
-function buildBlocks(tokens, file) {
-  const blocks = [];
+/** Проверяет тело и возвращает картинки, которые надо прочитать с диска. */
+function checkBlocks(tokens, file) {
+  const images = [];
   for (const token of tokens) {
     switch (token.type) {
       case 'space':
         break;
       case 'hr':
-        blocks.push({ type: 'hr' });
         break;
       case 'heading':
         if (token.depth !== 2 && token.depth !== 3) {
           fail(file, `заголовок «${token.raw.slice(0, 40)}» — только ## или ###`);
         }
-        blocks.push({ type: 'h', level: token.depth, runs: buildRuns(token.tokens, file) });
+        checkInline(token.tokens, file);
         break;
       case 'paragraph': {
         const image = onlyImage(token);
         if (image) {
+          if (image.title) fail(file, 'у картинки не может быть title');
           const alt = (image.text ?? '').trim();
           if (!alt) fail(file, 'у картинки тела должен быть alt: ![alt](path)');
-          blocks.push({ type: 'img', src: image.href, alt });
+          images.push(image);
           break;
         }
-        blocks.push({ type: 'p', runs: buildRuns(token.tokens, file) });
+        checkInline(token.tokens, file);
         break;
       }
       case 'list': {
-        const items = token.items.map((item) => {
+        for (const item of token.items) {
           if (item.task) fail(file, 'чекбоксы в списке — в новости нельзя');
           if (item.tokens.some((child) => child.type === 'list')) {
             fail(file, 'вложенные списки не поддерживаются — сделайте отдельный список');
@@ -275,12 +232,13 @@ function buildBlocks(tokens, file) {
             fail(file, 'пункт списка — один абзац; для двух абзацев сделайте отдельный список');
           }
           const child = parts[0];
-          if (!child) return [];
-          if (child.type === 'paragraph') return buildRuns(child.tokens, file);
-          if (child.type === 'text') return buildRuns(child.tokens ?? [child], file);
-          fail(file, `«${child.type}» внутри пункта списка — не поддерживается`);
-        });
-        blocks.push({ type: token.ordered ? 'ol' : 'ul', items });
+          if (!child) continue;
+          if (child.type === 'paragraph' || child.type === 'text') {
+            checkInline(child.tokens ?? [child], file);
+          } else {
+            fail(file, `«${child.type}» внутри пункта списка — не поддерживается`);
+          }
+        }
         break;
       }
       case 'blockquote': {
@@ -288,14 +246,14 @@ function buildBlocks(tokens, file) {
         if (parts.length !== 1 || parts[0].type !== 'paragraph') {
           fail(file, 'цитата — один абзац; несколько абзацев оформите отдельными цитатами');
         }
-        blocks.push({ type: 'quote', runs: buildRuns(parts[0].tokens, file) });
+        checkInline(parts[0].tokens, file);
         break;
       }
       default:
         fail(file, `«${token.type}» в тексте — ${BLOCK_HINT}`);
     }
   }
-  return blocks;
+  return images;
 }
 
 /** HTML тела: marked + свои image/link. Размеры картинок уже известны. */
@@ -331,99 +289,67 @@ function checkHtml(html, file) {
   }
 }
 
+/**
+ * Тот же markdown, но с абсолютными URL картинок: приложение не должно
+ * склеивать адреса с базой сайта. Ссылки и так только https.
+ */
+function absoluteMarkdown(body, images, imageMap, site, file) {
+  let md = body;
+  for (const image of images) {
+    const data = imageMap.get(image.href);
+    if (!data) fail(file, `картинка «${image.href}» не разобрана`);
+    const target = `(${image.href})`;
+    if (!image.raw.includes(target)) {
+      fail(file, `картинка «${image.href}» — путь записывается как ![…](path)`);
+    }
+    md = md.replace(image.raw, image.raw.replace(target, `(${site}/${data.src})`));
+  }
+  return md;
+}
+
 /* ------------------------------------------------------------ front-matter */
 
 /**
- * Кнопки действия: строка «Подпись | адрес» на кнопку, ключ можно повторять.
- * Адрес — https-ссылка или `app:/путь` (раздел приложения). Порядок строк
- * задаёт порядок кнопок: первая видимая — заливка, остальные контур.
+ * Кнопка действия: одна строка «Имя | адрес». Адрес — https-ссылка или
+ * `app:/…` (раздел приложения). В JSON это { name, url }, scheme решает,
+ * открывать браузер или экран приложения.
  */
-function buttons(data, file) {
-  return (data.button ?? []).map((line, index) => {
-    const where = `button ${index + 1}`;
-    const parts = line.split('|');
-    if (parts.length !== 2) fail(file, `${where}: ожидалось «Подпись | https://…» или «Подпись | app:/…»`);
+function button(data, file) {
+  const raw = data.button;
+  if (raw === undefined) return null;
 
-    const label = parts[0].trim();
-    const value = parts[1].trim();
-    if (!label) fail(file, `${where}: пустая подпись`);
-    if (label.length > MAX_BUTTON_LABEL) {
-      fail(file, `${where}: подпись длиннее ${MAX_BUTTON_LABEL} символов`);
+  const parts = raw.split('|');
+  if (parts.length !== 2) fail(file, 'button: ожидалось «Имя | https://…» или «Имя | app:/…»');
+
+  const name = parts[0].trim();
+  const value = parts[1].trim();
+  if (!name) fail(file, 'button: пустое имя');
+  if (name.length > MAX_BUTTON_NAME) {
+    fail(file, `button: имя длиннее ${MAX_BUTTON_NAME} символов`);
+  }
+
+  if (HTTPS_RE.test(value)) return { name, url: value };
+
+  if (value.startsWith(APP_PREFIX)) {
+    const appPath = value.slice(APP_PREFIX.length).replace(/^\/+/, '');
+    if (!APP_PATHS.some((re) => re.test(appPath))) {
+      fail(file, `button: «${appPath}» — неизвестный раздел приложения`);
     }
+    return { name, url: `app:/${appPath}` };
+  }
 
-    if (HTTPS_RE.test(value)) return { label, href: value };
-
-    if (value.startsWith(APP_PREFIX)) {
-      const appPath = value.slice(APP_PREFIX.length).replace(/^\/+/, '');
-      if (!APP_PATHS.some((re) => re.test(appPath))) {
-        fail(file, `${where}: «${appPath}» — неизвестный раздел приложения`);
-      }
-      return { label, app: `/${appPath}` };
-    }
-
-    fail(file, `${where}: адрес — https://… или app:/…, получено «${value}»`);
-  });
+  fail(file, `button: адрес — https://… или app:/…, получено «${value}»`);
 }
 
-/** Платформа: `ios`, `android` или оба; без поля — везде. */
-function platforms(data, file) {
+/** Платформа: ios или android; без поля — обе. */
+function platform(data, file) {
   const raw = data.platform;
-  if (raw === undefined) return [];
-  const list = raw.split(',').map((item) => item.trim()).filter(Boolean);
-  if (!list.length) fail(file, 'platform: пусто — перечислите ios и/или android');
-
-  const out = [];
-  for (const item of list) {
-    if (item !== 'ios' && item !== 'android') {
-      fail(file, `platform: «${item}» — допустимо только ios и android`);
-    }
-    if (!out.includes(item)) out.push(item);
-  }
-  return out.length === 2 ? [] : out;
-}
-
-/** Версия: только числа в трёх сегментах, диапазоны включительные. */
-const VERSION_RE = /^\d+\.\d+\.\d+$/;
-
-export function compareVersions(a, b) {
-  const pa = String(a).split('.').map(Number);
-  const pb = String(b).split('.').map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff) return Math.sign(diff);
-  }
-  return 0;
-}
-
-function appVersion(data, file) {
-  const raw = data['app-version'];
   if (raw === undefined) return null;
   const value = raw.trim();
-
-  if (VERSION_RE.test(value)) return value;
-  if (/^\d+\.\d+\.\d+\+$/.test(value)) return value;
-  if (/^-\d+\.\d+\.\d+$/.test(value)) return value;
-
-  if (value.includes('-')) {
-    const [from, to, ...rest] = value.split('-');
-    if (!rest.length && VERSION_RE.test(from) && VERSION_RE.test(to)) {
-      if (compareVersions(from, to) > 0) {
-        fail(file, `app-version: ${value} — начало диапазона больше конца`);
-      }
-      return value;
-    }
+  if (value !== 'ios' && value !== 'android') {
+    fail(file, 'platform: ios или android; для обеих платформ поле не пишите');
   }
-
-  fail(file, `app-version: «${value}» — ожидалось 1.2.9, 1.2.9+, -1.2.9 или 1.2.9-1.3.4`);
-}
-
-/** close: false убирает нижнюю кнопку «Закрыть» (крестик остаётся). */
-function closeFlag(data, file) {
-  const value = data.close;
-  if (value === undefined) return true;
-  if (value === 'true') return true;
-  if (value === 'false') return false;
-  fail(file, '«close» — true или false');
+  return value;
 }
 
 /** actual по умолчанию true: каждая новость достойна сплэша, пока её не сняли. */
@@ -447,36 +373,39 @@ function isoDate(value, file) {
 /* ---------------------------------------------------------------- запись */
 
 /** Один файл → одна запись. slug берётся из имени файла, отдельного поля нет. */
-export async function parseEntry(source, filename) {
+export async function parseEntry(source, filename, options = {}) {
   const slug = path.basename(filename, '.md');
   if (!SLUG_RE.test(slug)) {
     fail(filename, `имя файла — это slug: только латиница, цифры и дефис (${slug})`);
   }
 
+  const site = String(options.site ?? DEFAULT_SITE).replace(/\/+$/, '');
   const { data, body } = parseFrontMatter(source, filename);
   for (const key of REQUIRED) {
     if (!data[key]) fail(filename, `нет обязательного поля «${key}»`);
   }
 
   let html = '';
-  let blocks = [];
+  let md = '';
   if (body) {
-    const md = new Marked({ gfm: true, breaks: false });
-    const tokens = md.lexer(body);
-    blocks = buildBlocks(tokens, filename);
+    const parser = new Marked({ gfm: true, breaks: false });
+    const tokens = parser.lexer(body);
+    const images = checkBlocks(tokens, filename);
 
     const imageMap = new Map();
-    for (const block of blocks) {
-      if (block.type !== 'img') continue;
-      Object.assign(block, await readImage(block.src, filename));
-      imageMap.set(block.src, block);
+    for (const image of images) {
+      if (imageMap.has(image.href)) continue;
+      imageMap.set(image.href, {
+        ...(await readImage(image.href, filename)),
+        alt: (image.text ?? '').trim(),
+      });
     }
 
+    /* HTML — сайту, markdown — приложению. Оба из одного набора токенов. */
     html = renderHtml(tokens, imageMap, filename);
     checkHtml(html, filename);
+    md = absoluteMarkdown(body, images, imageMap, site, filename);
   }
-
-  const range = appVersion(data, filename);
 
   return {
     slug,
@@ -488,23 +417,20 @@ export async function parseEntry(source, filename) {
     /* HTML собирается заранее: браузеру не нужен markdown-парсер, а сервер и
        клиент получают одну и ту же строку — гидратация не расходится. */
     html,
-    /* Блоки — то же тело для приложения: export.json, без повторного разбора. */
-    blocks,
+    /* Markdown для приложения: картинки уже с абсолютными URL. */
+    md,
     img: await heroImage(data, filename),
-    buttons: buttons(data, filename),
-    platforms: platforms(data, filename),
-    appVersion: range,
-    close: closeFlag(data, filename),
-    note: data.note || null,
+    button: button(data, filename),
+    platform: platform(data, filename),
     actual: actual(data, filename),
   };
 }
 
 /**
  * Читает каталог новостей. Возвращает записи от новых к старым и пути файлов
- * (по ним Vite watches за изменениями, а сборка копирует export.md).
+ * (по ним Vite watches за изменениями).
  */
-export async function loadChangelog() {
+export async function loadChangelog(options = {}) {
   let names;
   try {
     names = await fs.readdir(MD_DIR);
@@ -518,7 +444,11 @@ export async function loadChangelog() {
   const entries = [];
   const seen = new Set();
   for (const name of files) {
-    const entry = await parseEntry(await fs.readFile(path.join(MD_DIR, name), 'utf8'), name);
+    const entry = await parseEntry(
+      await fs.readFile(path.join(MD_DIR, name), 'utf8'),
+      name,
+      options,
+    );
     if (seen.has(entry.slug)) fail(name, `slug «${entry.slug}» уже занят другим файлом`);
     seen.add(entry.slug);
     entries.push(entry);

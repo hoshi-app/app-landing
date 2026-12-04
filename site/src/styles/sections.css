@@ -270,18 +270,6 @@ main {
   filter: brightness(1.12);
 }
 
-/* Вторичная кнопка: без заливки, чтобы акцент на странице остался один. */
-.button--ghost {
-  background: transparent;
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.button--ghost:hover {
-  background: rgba(255, 255, 255, 0.05);
-  filter: none;
-}
-
 .hero__note {
   margin-top: 1.1rem;
   color: var(--dim);
@@ -1106,15 +1094,6 @@ main.doc {
   margin-top: 1.2rem;
 }
 
-.log__note {
-  margin-top: 0.9rem;
-  color: var(--dim);
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.04em;
-}
-
-/* Кнопки записи: одна заливка акцентом, остальные контуром, столбиком. */
 .log__ctas {
   display: flex;
   flex-direction: column;
