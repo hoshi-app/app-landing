@@ -6,6 +6,7 @@ summary: Сломалась авторизация на стороне Shikimori
 img: changelog/auth-broken.svg
 img-alt: Сломанный замок на карточке hoshi: разорванная дужка и молния между половинками
 button: Подробности в Telegram | https://t.me/hoshidev/72
+actual: false
 ---
 
 ## Что случилось
