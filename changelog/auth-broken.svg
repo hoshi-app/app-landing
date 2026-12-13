@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>auth-broken.svg</title>
+  <defs>
+    <filter id="glow" filterUnits="userSpaceOnUse" x="382" y="352" width="260" height="388" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="26" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="180" y="140" width="664" height="752" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="30"/>
+      <feOffset dx="0" dy="26" result="s"/>
+      <feFlood flood-color="#000000" flood-opacity="0.6"/>
+      <feComposite in2="s" operator="in" result="p"/>
+      <feMerge>
+        <feMergeNode in="p"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <linearGradient id="lockFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#818cf8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#818cf8" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <rect x="232" y="196" width="560" height="640" rx="44" fill="#202024" stroke="#3b3b42" stroke-width="2"/>
+  </g>
+
+  <rect x="288" y="246" width="108" height="38" rx="19" fill="#818cf8" fill-opacity="0.14" stroke="#818cf8" stroke-opacity="0.38" stroke-width="2"/>
+  <circle cx="312" cy="265" r="6" fill="#818cf8"/>
+  <rect x="328" y="258" width="48" height="14" rx="7" fill="#818cf8" fill-opacity="0.85"/>
+  <path d="M714 258 L742 286 M742 258 L714 286" fill="none" stroke="#6b6b6b" stroke-width="8" stroke-linecap="round"/>
+
+  <path d="M512 330 C514.4 344 519.6 349.2 533.6 351.6 C519.6 354 514.4 359.2 512 373.2 C509.6 359.2 504.4 354 490.4 351.6 C504.4 349.2 509.6 344 512 330 Z" fill="#ffffff" fill-opacity="0.92"/>
+
+  <g filter="url(#glow)">
+    <path d="M447 612 L447 526 A65 65 0 0 1 512 461" fill="none" stroke="#818cf8" stroke-width="16" stroke-linecap="round"/>
+    <path d="M592 608 L592 512 A65 65 0 0 0 527 447" fill="none" stroke="#818cf8" stroke-width="16" stroke-linecap="round" transform="rotate(18 592 608)"/>
+
+    <rect x="407" y="596" width="210" height="164" rx="32" fill="url(#lockFill)" stroke="#818cf8" stroke-width="8"/>
+    <circle cx="512" cy="660" r="22" fill="#818cf8"/>
+    <rect x="504" y="660" width="16" height="46" rx="8" fill="#818cf8"/>
+  </g>
+
+  <path d="M556 424 L542 456 L560 458 L542 490" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <path d="M206 640 C208.4 654 213.6 659.2 227.6 661.6 C213.6 664 208.4 669.2 206 683.2 C203.6 669.2 198.4 664 184.4 661.6 C198.4 659.2 203.6 654 206 640 Z" fill="#818cf8" fill-opacity="0.7"/>
+  <path d="M846 470 C847.6 478.4 850.6 481.4 859 483 C850.6 484.6 847.6 487.6 846 496 C844.4 487.6 841.4 484.6 833 483 C841.4 481.4 844.4 478.4 846 470 Z" fill="#818cf8" fill-opacity="0.55"/>
+  <circle cx="812" cy="672" r="5" fill="#818cf8" fill-opacity="0.5"/>
+  <circle cx="214" cy="356" r="4" fill="#818cf8" fill-opacity="0.45"/>
+</svg>
